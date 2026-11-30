@@ -19,7 +19,123 @@
         return systemKey;
     }
 
+    // ---------- centralized dashboard: every account aggregated ----------
+    // Reads each user's ledger.enc through the escrow key, merges totals for
+    // the selected month and lists the newest transactions across accounts.
+    function dashEscape(s) {
+        return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+            return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+        });
+    }
+    function dashMoney(v) {
+        return Number(v || 0).toLocaleString("en-US") + " ج.م";
+    }
+
+    async function loadAllLedgers() {
+        var sysKey = await ensureSystemKey();
+        var users = (await Store.getJson("data/users.json")) || [];
+        var out = [];
+        for (var i = 0; i < users.length; i++) {
+            var u = users[i];
+            try {
+                var raw = await Store.getRaw("data/users/" + u.username + "/ledger.enc");
+                if (!raw) { out.push({ user: u, ledger: null }); continue; }
+                var dataKey = await Crypto.decryptBytes(sysKey, u.adminWrapped);
+                var ledger = await Crypto.decryptJson(dataKey, JSON.parse(raw.text));
+                out.push({ user: u, ledger: ledger });
+            } catch (e) {
+                console.warn("dashboard: cannot read " + u.username, e);
+                out.push({ user: u, ledger: null });
+            }
+        }
+        return out;
+    }
+
+    var dashBusy = false;
+    async function renderDashboard() {
+        if (dashBusy) return;
+        dashBusy = true;
+        try {
+            var rows = await loadAllLedgers();
+            var ym = (window.appState && window.appState.selectedMonth) ||
+                new Date().getFullYear() + "-" + String(new Date().getMonth() + 1).padStart(2, "0");
+            document.getElementById("dash-month").textContent = ym;
+
+            var totIn = 0, totOut = 0;
+            var userRows = rows.map(function (r) {
+                var txs = (r.ledger && r.ledger.transactions) || [];
+                var mIn = 0, mOut = 0, mCount = 0;
+                txs.forEach(function (t) {
+                    if (String(t.date || "").indexOf(ym) !== 0) return;
+                    mCount++;
+                    if (t.type === "income") mIn += Number(t.amount) || 0;
+                    else mOut += Number(t.amount) || 0;
+                });
+                totIn += mIn; totOut += mOut;
+                var name = dashEscape(r.user.displayName || r.user.username);
+                var badge = r.user.role === "admin"
+                    ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300">مدير</span>'
+                    : '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-300">محاسب</span>';
+                return "<tr>" +
+                    '<td class="py-2.5 px-4"><div class="font-bold text-sm">' + name + " " + badge + '</div><div class="text-[11px] text-slate-400 font-mono">' + dashEscape(r.user.username) + "</div></td>" +
+                    '<td class="py-2.5 px-4 text-sm">' + mCount + "</td>" +
+                    '<td class="py-2.5 px-4 text-sm font-bold text-emerald-600">' + dashMoney(mIn) + "</td>" +
+                    '<td class="py-2.5 px-4 text-sm font-bold text-rose-600">' + dashMoney(mOut) + "</td>" +
+                    '<td class="py-2.5 px-4 text-sm font-bold">' + dashMoney(mIn - mOut) + "</td>" +
+                    '<td class="py-2.5 px-4 text-xs text-slate-500">' + txs.length + "</td>" +
+                    "</tr>";
+            }).join("");
+            document.getElementById("dash-users-body").innerHTML =
+                userRows || '<tr><td colspan="6" class="py-6 text-center text-xs text-slate-400">لا يوجد مستخدمون</td></tr>';
+            document.getElementById("dash-users-count").textContent = rows.length;
+            document.getElementById("dash-income").textContent = dashMoney(totIn);
+            document.getElementById("dash-expense").textContent = dashMoney(totOut);
+            document.getElementById("dash-net").textContent = dashMoney(totIn - totOut);
+
+            var recent = [];
+            rows.forEach(function (r) {
+                ((r.ledger && r.ledger.transactions) || []).forEach(function (t) {
+                    recent.push({ t: t, owner: r.user.displayName || r.user.username });
+                });
+            });
+            recent.sort(function (a, b) { return String(b.t.date || "").localeCompare(String(a.t.date || "")); });
+            recent = recent.slice(0, 15);
+            document.getElementById("dash-recent-body").innerHTML = recent.length
+                ? recent.map(function (x) {
+                    var t = x.t;
+                    var inc = t.type === "income";
+                    return "<tr>" +
+                        '<td class="py-2.5 px-4 text-xs text-slate-500">' + dashEscape(t.date) + "</td>" +
+                        '<td class="py-2.5 px-4 text-xs font-bold">' + dashEscape(x.owner) + "</td>" +
+                        '<td class="py-2.5 px-4 text-xs ' + (inc ? "text-emerald-600 font-bold" : "text-rose-600 font-bold") + '">' + (inc ? "إيراد" : "مصروف") + "</td>" +
+                        '<td class="py-2.5 px-4 text-xs">' + dashEscape(t.category) + "</td>" +
+                        '<td class="py-2.5 px-4 text-xs font-bold ' + (inc ? "text-emerald-600" : "text-rose-600") + '">' + dashMoney(t.amount) + "</td>" +
+                        '<td class="py-2.5 px-4 text-xs text-slate-500">' + dashEscape(t.desc) + "</td>" +
+                        "</tr>";
+                }).join("")
+                : '<tr><td colspan="6" class="py-6 text-center text-xs text-slate-400">لا توجد حركات مسجلة بعد</td></tr>';
+
+            document.getElementById("dash-updated").textContent = new Date().toLocaleTimeString("en-GB");
+        } catch (e) {
+            console.error(e);
+            showToast("تعذر تحديث لوحة التحكم المركزية", "error");
+        } finally {
+            dashBusy = false;
+        }
+    }
+    window.renderDashboard = renderDashboard;
+    document.getElementById("dash-refresh-btn").addEventListener("click", function () {
+        renderDashboard();
+    });
+    // Auto-sync: while the admin tab is open, re-aggregate every 30s so any
+    // accountant's save shows up without any manual action.
+    setInterval(function () {
+        var tab = document.getElementById("tab-admin");
+        if (tab && !tab.classList.contains("hidden")) renderDashboard();
+    }, 30000);
+
     function renderAdmin() {
+        renderDashboard();
         Store.getJson("data/users.json").then(function (users) {
             users = users || [];
             document.getElementById("users-count").textContent = users.length;
