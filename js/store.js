@@ -29,7 +29,9 @@ var Store = (function () {
   }
 
   async function getRaw(path) {
-    var r = await fetch(BASE + path, { headers: headers() });
+    // no-store: the GitHub API answers with max-age=60, which would make the
+    // dashboard show up-to-a-minute-old data after another user's save.
+    var r = await fetch(BASE + path, { headers: headers(), cache: "no-store" });
     if (r.status === 404) return null;
     if (!r.ok) throw new Error("GitHub GET " + r.status + " " + path);
     var j = await r.json();
@@ -74,7 +76,7 @@ var Store = (function () {
   async function tree() {
     var r = await fetch(
       "https://api.github.com/repos/" + C.OWNER + "/" + C.DATA_REPO + "/git/trees/" + C.BRANCH + "?recursive=1",
-      { headers: headers() }
+      { headers: headers(), cache: "no-store" }
     );
     if (!r.ok) throw new Error("GitHub tree " + r.status);
     var j = await r.json();
